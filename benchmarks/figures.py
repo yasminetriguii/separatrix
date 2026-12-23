@@ -34,7 +34,8 @@ plt.rcParams.update({
 
 def save(figure, name: str) -> None:
     figure.savefig(OUT / f"{name}.svg", metadata={"Date": None, "Creator": None})
-    figure.savefig(OUT / f"{name}.png", dpi=170, metadata={"Software": None})
+    figure.savefig(OUT / f"{name}.pdf", metadata={"Creator": None, "Producer": None,
+                                                  "CreationDate": None})
     plt.close(figure)
 
 
@@ -107,11 +108,12 @@ def azure_outcomes(runs) -> None:
     for collapsed, colour, marker, name in ((False, BLUE, "o", "Recovered"),
                                             (True, RED, "X", "Collapsed")):
         chosen = [row for row in main if row["observed_collapse"] == collapsed]
-        axes.plot([row["surge_duration"] for row in chosen],
+        spread = [0.09 * (index % 3 - 1) for index in range(len(chosen))]
+        axes.plot([row["surge_duration"] + dx for row, dx in zip(chosen, spread)],
                   [100 * row["tail_goodput_ratio"] for row in chosen], marker, ms=8, mec="white",
                   color=colour, label=name, ls="none")
     axes.text(surge_tolerance(BASE, 2.0) + 0.12, 50, "Predicted limit\n(band: per-run estimates)")
-    axes.set(xlabel="Length of a 2x surge, s", ylabel="Goodput 45 s later, % of traffic",
+    axes.set(xlabel="Length of a 2x surge, s", ylabel="Goodput in final 15 s, %",
              ylim=(-6, 112), title="Measured outcomes on Azure Container Apps")
     axes.legend(loc="center left")
     save(figure, "azure_outcomes")
