@@ -4,7 +4,7 @@ import pytest
 
 from separatrix.assess import assess, estimate_params
 from separatrix.fluid import (STABLE, VULNERABLE, collapses, equilibria, rhs, safeguards,
-                              separatrix, surge_tolerance)
+                              separatrix, surge_state, surge_tolerance)
 from separatrix.markov import generator, risk_surface
 from separatrix.model import ServiceParams, timeout_probability
 from separatrix.simulate import Safeguard, simulate
@@ -48,6 +48,15 @@ def test_separatrix_divides_recovery_from_collapse():
         o = np.interp(q, curve[:, 0], curve[:, 1])
         assert not collapses(BASE, q, o * 0.97)
         assert collapses(BASE, q, o * 1.03)
+
+
+@pytest.mark.parametrize("params,factor", [
+    (BASE, 2.0), (BASE, 4.0), (BASE.with_arrival_rate(48), 2.0),
+    (ServiceParams(70, 5, 20, 2.0, 1, 3.0), 2.5)])
+def test_tolerance_agrees_with_direct_recovery_check(params, factor):
+    limit = surge_tolerance(params, factor)
+    assert not collapses(params, *surge_state(params, factor, 0.98 * limit))
+    assert collapses(params, *surge_state(params, factor, 1.02 * limit))
 
 
 def test_tolerance_matches_simulation():
