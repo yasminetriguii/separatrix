@@ -1,0 +1,339 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,graphicx,xcolor,caption,enumitem,titlesec,array}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=[HTML]{1b64be},
+  pdftitle={Predicting the Surge That Takes a Cloud Service Down for Good},pdfauthor={Yasmine Trigui}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parindent}{0pt}\setlength{\parskip}{6pt}
+\newtheorem{proposition}{Proposition}
+% Compile from docs/: pdflatex -output-directory report report/separatrix-report.tex
+\graphicspath{{figures/}{screenshots/}}
+\input{report/numbers}
+\newcommand{\repo}{https://github.com/yasminetriguii/separatrix}
+\title{\bfseries Predicting the Surge That Takes a Cloud Service Down for Good\\[4pt]
+\large Separatrix technical report}
+\author{Yasmine Trigui}
+\date{December 2026}
+\begin{document}
+\maketitle
+
+\section*{Executive summary}
+Some outages continue after their cause has gone. A short traffic surge fills a queue, clients
+time out and retry, and the retries keep the queue full. Capacity is spent on requests that nobody
+is waiting for, so the service stays down at a load it handled easily minutes before. These are
+called metastable failures, and they have been linked to at least 4 of 15 major outages at Amazon
+Web Services over a decade~\cite{huang2022}.
+
+Separatrix computes how large and how long a surge a given service can absorb before this happens.
+It needs six measurable parameters and no training data. The method treats the service as a
+dynamical system with two long-run states and finds the boundary between them.
+
+\begin{itemize}[nosep]
+\item Across twelve simulated configurations, the predicted limit is within \maxerr\% of the surge
+length at which half of the runs collapse (mean absolute error \meanerr\%).
+\item On a service deployed to Azure Container Apps, the prediction matched the outcome in
+\agreeplain{} of \nplain{} unprotected runs. Every surge of 4.5 s or less was survived and every surge of
+5.5 s or more caused permanent collapse. The predicted limit was \tolmin{} to \tolmax{} s.
+\item A widely recommended safeguard, discarding requests once they have expired, does not restore
+the service. Discarding them half a second earlier does. The model explains why.
+\end{itemize}
+
+\section{Problem}
+Production services normally run in a state that is efficient but \emph{vulnerable}: healthy, yet
+able to be tipped into a self-sustaining failure by a temporary shock~\cite{bronson2021}. The most
+common sustaining mechanism is the retry. During the October 2025 disruption in the AWS N.~Virginia
+region, an internal EC2 subsystem entered what the operator described as congestive collapse after
+its database dependency had already recovered~\cite{aws2025}.
+
+Engineers can test whether a service survives a given load. They rarely know how far it is from the
+point of no return, because that point does not appear on utilisation, latency or error-rate
+dashboards until it has been crossed. The question addressed here is:
+
+\begin{quote}
+Given a service's capacity, timeouts and retry policy, how long can a surge of a given size last
+before the service will not recover unaided?
+\end{quote}
+
+\section{Related work}
+Bronson et al.~\cite{bronson2021} defined metastable failures. Huang et al.~\cite{huang2022} studied
+22 of them across 11 organisations and reproduced several in a controlled setting. The closest
+work is by Isaacs, Alvaro and co-authors~\cite{isaacs2025,alvaro2025},
+who model request--response servers as continuous-time Markov chains, visualise their qualitative
+behaviour, and estimate recovery times from escape probabilities and eigenvalues. Farahbakhsh et
+al.~\cite{farahbakhsh2026} trace the failures to destabilising cycles between components.
+
+In practice, teams rely on load testing, on retry and admission-control libraries, and on published
+guidance about timeouts, backoff and load shedding~\cite{brooker2019,sre2016}. These reduce risk without
+quantifying the distance to collapse.
+
+This project differs in what it outputs and how it is checked:
+\begin{itemize}[nosep]
+\item a surge limit in seconds, and a condition for the critical backlog that can be solved by
+one-dimensional root finding;
+\item an experiment on public cloud infrastructure in which each prediction is calibrated from the
+run's own telemetry and then compared with what happened;
+\item an explanation, with measurements, of why discarding expired requests fails.
+\end{itemize}
+
+\section{Model}
+A service has $c$ workers, each completing requests at rate $\mu$, behind a first-in first-out
+queue. Fresh requests arrive as a Poisson process at rate $\lambda$. A client abandons an attempt
+after a timeout $\tau$ and retries up to $r$ times after a mean backoff $\beta$. The server is not
+told that a client has left. Let $\rho=\lambda/(c\mu)$.
+
+\subsection{Probability of a timeout}
+A request that finds $q\ge c$ requests in the system waits for $n=q-c+1$ departures at rate $c\mu$,
+then takes $\mathrm{Exp}(\mu)$ to serve. Its sojourn is $W+X$ with $W\sim\mathrm{Gamma}(n,c\mu)$.
+Conditioning on $W$ gives, for $c>1$,
+\begin{equation}
+p(q)=Q(n,c\mu\tau)+e^{-\mu\tau}\Bigl(\frac{c}{c-1}\Bigr)^{n}P\bigl(n,(c-1)\mu\tau\bigr),
+\label{eq:p}
+\end{equation}
+where $P$ and $Q$ are the regularised lower and upper incomplete gamma functions. The second term
+is evaluated in logarithms because its factors overflow and underflow separately for large $n$.
+
+\subsection{Fluid limit}
+Let $q$ be the number of requests in the system and $o$ the number of clients whose current attempt
+will fail and who will retry. With $\theta=1/(\tau+\beta)$ and offered rate $a=\lambda+\theta o$,
+\begin{equation}
+\dot q=a-\mu\min(q,c),\qquad \dot o=\gamma\,p(q)\,a-\theta o .
+\label{eq:fluid}
+\end{equation}
+Tracking attempts exactly would need $r$ extra variables. Setting $\gamma=r/(r+1)$ replaces them
+with one, and is exact at both extremes: no timeouts, and every attempt timing out, where offered
+load is $\lambda/(1-\gamma)=\lambda(r+1)$.
+
+\begin{proposition}[Regimes]
+Suppose the service has a healthy equilibrium with $q<c$. If $\rho(r+1)\le1$ there is no
+equilibrium with $q\ge c$. If $1/(r+1)<\rho<1$ there is exactly one such equilibrium $(q^*,o^*)$ with
+\begin{equation}
+p(q^*)=\frac{(1-\rho)(r+1)}{r},\qquad \theta o^*=c\mu-\lambda ,
+\label{eq:saddle}
+\end{equation}
+and it is a saddle.
+\end{proposition}
+\begin{proof}
+Setting $\dot o=0$ gives $a=\lambda/(1-\gamma p(q))$. For $q\ge c$, $\dot q=0$ requires $a=c\mu$, so
+$\gamma p(q)=1-\rho$. Since $p$ is increasing with limit 1, a solution exists if and only if
+$1-\rho<\gamma$, that is $\rho(r+1)>1$, and it is unique. Then $\theta o^*=a-\lambda=c\mu-\lambda$.
+The Jacobian there is
+\[
+J=\begin{pmatrix}0&\theta\\ \gamma p'(q^*)c\mu & (\gamma p(q^*)-1)\theta\end{pmatrix},\qquad
+\det J=-\theta\gamma p'(q^*)c\mu<0,
+\]
+so the eigenvalues are real with opposite signs.
+\end{proof}
+
+The second condition has a direct reading: at the tipping point, retries consume exactly the
+capacity that is normally spare.
+
+\subsection{The separatrix and the surge limit}
+The stable manifold of the saddle divides initial states that recover from those that do not
+(Figure~\ref{fig:phase}). It is traced by integrating \eqref{eq:fluid} backwards from the saddle
+along the stable eigenvector. A surge of factor $m$ replaces $\lambda$ with $m\lambda$ for a time $D$.
+Both variables increase during a surge, so the set of survivable $D$ is an interval $[0,D^*(m)]$, and
+$D^*$ is found by bisection.
+
+To certify recovery without integrating to equilibrium, note that if $q\le c$ and $o\le o^*/2$ then
+$a\le(\lambda+c\mu)/2<c\mu$. Reaching this box therefore ends the integration.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.86\linewidth]{phase_portrait.pdf}
+\caption{Phase portrait for $\lambda=56$, $\mu=10$, $c=8$, $\tau=2$, $r=3$, $\beta=0.5$, with two runs measured on
+Azure. Points are one second apart.}\label{fig:phase}
+\end{figure}
+
+\subsection{Safeguards}
+\begin{proposition}[Retry budget]
+If clients may spend at most $b$ retries per fresh request and $b<1/\rho-1$, no collapsed equilibrium
+exists.
+\end{proposition}
+\begin{proof}
+Offered load is then at most $(1+b)\lambda<c\mu$, so $\dot q<0$ whenever $q\ge c$.
+\end{proof}
+
+A \textbf{queue limit} well below $q^*$ keeps the wait of every accepted request short enough that
+its work is useful. The tool suggests $\lfloor q^*/2\rfloor$. To \textbf{recover} from a collapse without
+changing the retry policy, traffic must fall below $c\mu/(r+1)$.
+
+\textbf{Discarding expired requests} looks sufficient and is not. If the server drops any request that has
+waited longer than $\tau$, then under overload the queue settles where the head of the line has waited
+almost exactly $\tau$. A request served at that point succeeds only if its service time is less than the
+time left, which is close to zero. The server is busy, nothing it finishes is in time, and retries keep
+arriving. With a limit of $\tau-\delta$ a request at the head succeeds with probability at least
+$1-e^{-\mu\delta}$, which is $0.993$ for $\delta=0.5$ s.
+
+\subsection{Markov chain}
+The fluid model gives a yes-or-no answer. Risk near the boundary is probabilistic, so the same dynamics
+are also expressed as a continuous-time Markov chain on $(q,o)$ with generator $G$. The probability $h$ of
+collapsing before recovering solves $Gh=0$ with $h=1$ on the collapse boundary and $h=0$ on recovered
+states. The mean time to collapse without any surge solves $Gt=-1$. Each state has at most five
+neighbours, and both systems are solved with sparse LU factorisation. For the reference
+configuration $h(q^*,o^*)=0.49$, consistent with the saddle being the point of even odds.
+
+\subsection{Simulator}
+An event-driven simulator tracks each attempt individually, with exact retry counts and a fixed timeout
+followed by a random backoff. It uses neither the $\gamma$ closure nor the exponential retry delay, so
+agreement with it tests both assumptions.
+
+\section{System}
+\begin{table}[htbp]\small\centering
+\begin{tabular}{@{}>{\raggedright}p{3.6cm}>{\raggedright}p{4.1cm}>{\raggedright\arraybackslash}p{7.2cm}@{}}\toprule
+Azure service & Role & Reason\\\midrule
+Container Apps & Service under test & Long-lived process, in-memory queue, internal TCP ingress, one replica\\
+Container Apps jobs & Load generator & Half-hour campaigns that end by themselves~\cite{aca}\\
+Functions (Flex Consumption) & API, interface, assessment & Bursty stateless work with no idle cost~\cite{flex}\\
+Blob and Queue Storage & Results, code bundles, hand-off & Whole-document access; retries on failure\\
+Managed identities, RBAC & All service access & Shared keys disabled, no stored secrets\\
+Application Insights, Log Analytics & Telemetry & Built into both compute services\\
+Consumption budget & Cost alerts & Email at 50\% and 90\% of 15 USD\\\bottomrule
+\end{tabular}
+\caption{Deployed services. Diagrams and rejected alternatives are in
+\href{\repo/blob/main/docs/ARCHITECTURE.md}{ARCHITECTURE.md}.}
+\end{table}
+
+The \href{\repo/blob/main/workload/target.py}{target} is a queue in front of eight workers whose service
+times are exponential waits with mean 100 ms. Waiting instead of computing models a pool of connections to
+a slow dependency, and keeps capacity independent of CPU throttling. The
+\href{\repo/blob/main/workload/loadgen.py}{load generator} is open loop: arrivals do not slow down when the
+service does. Closed-loop generators hide this failure, because blocked clients stop sending.
+
+Each run is stored as one document and announced on a queue. A function then
+\href{\repo/blob/main/analyzer/separatrix/assess.py}{estimates} $\lambda$ from arrivals outside the surge and
+$\mu$ as completions divided by worker-busy time, computes $D^*$, and records whether the predicted and
+observed outcomes agree. For runs with a safeguard, which the fluid model does not include, the prediction
+is the majority of five simulations.
+
+Infrastructure is defined in \href{\repo/blob/main/infra/main.bicep}{Bicep}. Containers run an unmodified base
+image and verify the SHA-256 digest of the code they download.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.92\linewidth]{03-deployed-resource-group.jpg}
+\caption{Deployed resources in the Azure portal. Account details are hidden.}
+\end{figure}
+
+\section{Results}
+\subsection{Prediction against simulation}
+Twelve configurations varied load, workers, service rate, timeout, retries, backoff and surge size. For each,
+60 seeds were simulated at nine surge lengths, and a logistic curve gave the length with 50\% collapse
+probability. Predictions were within \maxerr\% in every case (Figure~\ref{fig:acc}).
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=\linewidth]{accuracy.pdf}
+\caption{Left: predicted and simulated limits. Right: collapse frequency for all twelve configurations,
+with surge length divided by the prediction. 6{,}480 simulated runs.}\label{fig:acc}
+\end{figure}
+
+The transition is gradual. At 0.8 of the predicted limit between \lowlo\% and \lowhi\% of simulated runs collapsed, and at
+1.25 times the limit between \highlo\% and \highhi\% did. The limit is a point of even odds and should be used with a margin.
+
+\subsection{Prediction against a deployed service}
+The campaign ran \nplain{} surges without safeguards: a doubling of traffic for 2, 3.5, 4.5, 5.5, 6.5 and 8 s with
+three seeds each, and one of 10 s. Figure~\ref{fig:azure} shows the outcomes. Runs that recovered kept at least
+\mingood\% goodput at the end. Runs that collapsed ended at \maxbad\% although traffic had been back to normal for
+at least 35 s before the final 15 s measured, and the backlog was still growing.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.86\linewidth]{azure_outcomes.pdf}
+\caption{Goodput in the final 15 s of each run against surge length.}\label{fig:azure}
+\end{figure}
+
+Perfect agreement at this sample size should not be over-read. In simulation, 15 to 42\% of runs collapse at 0.9 of
+the limit and 20 to 52\% survive at 1.1 times the limit. Six of the Azure runs were in that range. Taking the average
+rates across configurations, the chance of all six matching is about 0.12, so a larger campaign would contain misses there.
+
+\subsection{Safeguards}
+Each safeguard was tested on Azure with the 10 s surge that otherwise causes collapse
+(Table~\ref{tab:safe}, Figure~\ref{fig:safe}).
+
+\begin{table}[htbp]\small\centering
+\begin{tabular}{@{}lrr@{}}\toprule
+Safeguard & Goodput, Azure (1 run) & Goodput, simulated (40 runs)\\\midrule
+\safeguardrows
+\bottomrule\end{tabular}
+\caption{Goodput after a 10 s surge as a share of arriving traffic.}\label{tab:safe}
+\end{table}
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.86\linewidth]{safeguards_azure.pdf}
+\caption{Measured offered load and goodput for each safeguard on Azure.}\label{fig:safe}
+\end{figure}
+
+The safeguards also differ during recovery. With the retry budget, goodput stayed at zero for about 25 s while the
+expired backlog drained, because a budget limits new work without removing old work. With the queue limit, goodput never
+fell. Preventing permanent collapse and preventing an outage are separate goals, and a queue limit serves both.
+
+\begin{figure}[htbp]\centering
+\includegraphics[width=.92\linewidth]{05-live-phase-portrait.jpg}
+\caption{The deployed application, showing a measured 5.5 s surge crossing the predicted boundary.}
+\end{figure}
+
+\subsection{Computational performance}
+Measured on two x86-64 cores: equilibria take 0.3 ms, the separatrix 38 ms and one surge limit 211 ms. The simulator
+processes about 296{,}000 attempts per second. Markov solve time grows as states$^{1.39}$, from 27 ms at 4{,}690
+states to 1.7 s at 87{,}685 (\href{\repo/blob/main/results/benchmarks.json}{raw data}).
+
+\section{Testing}
+The \href{\repo/tree/main/tests}{test suite} has 32 tests. They compare \eqref{eq:p} with direct sampling, check
+Proposition 1 numerically on both sides of the regime boundary, verify that states 3\% either side of the
+separatrix have opposite fates, compare the Markov chain with simulated collapse times, exercise the API's input
+validation, and run the load generator against the target over real sockets. One test preserves the negative
+result about expired requests.
+
+\section{Cost and scalability}
+At retail prices~\cite{prices} in North Central US on 23 December 2026, a 30-minute campaign uses about 2{,}700 vCPU-seconds and
+5{,}400 GiB-seconds of Container Apps time, worth 0.08 USD, and falls inside the monthly free grant. Nothing
+in the deployment bills for compute while idle. Billing data lags usage by a day or more, so these are calculations from
+measured durations and published prices, not invoiced amounts.
+Details are in \href{\repo/blob/main/docs/COST_AND_SCALING.md}{COST\_AND\_SCALING.md}.
+
+The fluid model has two state variables whatever the size of the service, so its cost does not depend on
+traffic. The Markov chain grows with the product of backlog and retrying clients. For large services, fluctuations shrink
+relative to the mean and the fluid answer is the appropriate one.
+
+\section{Security and privacy}
+All data is synthetic. Shared-key access to storage is disabled and services authenticate with managed identities
+holding only the roles they use. API input is bounded. Experiment results are publicly readable by design; a deployment
+with customer telemetry would require Microsoft Entra ID sign-in and per-tenant isolation.
+
+\section{Limitations}
+\begin{itemize}[nosep]
+\item One service with one queue. Call graphs, where one collapse can trigger another, are not modelled.
+\item Exponential service times and Poisson arrivals. Heavier tails would widen the uncertain region.
+\item Service times were simulated waits. CPU-bound work, garbage collection and lock contention can lower capacity
+under load, which is a separate sustaining mechanism.
+\item The Azure campaign used one configuration in one region, and one run per safeguard.
+\item Timeout, retry count and backoff are taken as known. In a real estate they vary by client.
+\end{itemize}
+
+\section{Commercial potential}
+Potential users are teams that own services with internal retries and an availability target: payments, trading,
+healthcare platforms and cloud providers. Two products follow from the results. The first is a check in the deployment
+pipeline that fails when a change to a timeout, retry count or capacity moves the surge limit below an agreed value. The
+second is a live collapse probability computed from existing telemetry, used to alert or to shed load before the
+boundary is crossed. Load-testing and chaos-engineering tools answer whether a service failed under a test; this
+reports how much room is left.
+
+\section{Future work}
+\begin{enumerate}[nosep]
+\item Extend the model to call graphs, where the separatrix becomes a surface in more dimensions.
+\item Estimate client retry policies from traces.
+\item Replace the exponential service assumption with phase-type distributions fitted to measured latency.
+\item Close the loop with a controller that adjusts the retry budget to hold a target collapse probability.
+\end{enumerate}
+
+\begin{thebibliography}{99}\small\raggedright
+\bibitem{bronson2021} N. Bronson, A. Aghayev, A. Charapko, and T. Zhu, ``Metastable failures in distributed systems,'' in \emph{Proc. HotOS}, 2021. \url{https://doi.org/10.1145/3458336.3465286}
+\bibitem{huang2022} L. Huang \emph{et al.}, ``Metastable failures in the wild,'' in \emph{Proc. 16th USENIX OSDI}, 2022, pp. 73--90. \url{https://www.usenix.org/conference/osdi22/presentation/huang-lexiang}
+\bibitem{isaacs2025} R. Isaacs \emph{et al.}, ``Analyzing metastable failures,'' in \emph{Proc. HotOS}, 2025. \url{https://doi.org/10.1145/3713082.3730380}
+\bibitem{alvaro2025} P. Alvaro \emph{et al.}, ``Formal analysis of metastable failures in software systems,'' arXiv:2510.03551, 2025. \url{https://arxiv.org/abs/2510.03551}
+\bibitem{farahbakhsh2026} A. Farahbakhsh, Q. Lu, L. Alvisi, A. Haeberlen, and R. Van Renesse, ``Characterizing metastable faults and failures,'' arXiv:2606.00942, 2026. \url{https://arxiv.org/abs/2606.00942}
+\bibitem{aws2025} Amazon Web Services, ``Summary of the Amazon DynamoDB service disruption in the Northern Virginia (US-EAST-1) Region,'' Oct. 2025. \url{https://aws.amazon.com/message/101925/}
+\bibitem{brooker2019} M. Brooker, ``Timeouts, retries, and backoff with jitter,'' Amazon Builders' Library. \url{https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/}
+\bibitem{sre2016} B. Beyer \emph{et al.}, \emph{Site Reliability Engineering}, ch. 22, ``Addressing cascading failures.'' O'Reilly, 2016. \url{https://sre.google/sre-book/addressing-cascading-failures/}
+\bibitem{aca} Microsoft, ``Jobs in Azure Container Apps.'' \url{https://learn.microsoft.com/azure/container-apps/jobs}
+\bibitem{flex} Microsoft, ``Azure Functions Flex Consumption plan hosting.'' \url{https://learn.microsoft.com/azure/azure-functions/flex-consumption-plan}
+\bibitem{prices} Microsoft, ``Azure retail prices overview.'' \url{https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices}
+\end{thebibliography}
+\end{document}
