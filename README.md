@@ -98,7 +98,7 @@ deployed versus proposed.
 
 ```bash
 pip install -r analyzer/requirements.txt pytest matplotlib
-python -m pytest                       # 32 tests, about 35 s
+python -m pytest                       # 36 tests, about 35 s
 python tools/dev_server.py             # interface at http://localhost:8000
 python benchmarks/run_benchmarks.py    # about 2.5 min
 python benchmarks/figures.py
