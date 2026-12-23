@@ -26,6 +26,7 @@ from separatrix.simulate import Safeguard, simulate  # noqa: E402
 
 SCALES = (0.4, 0.6, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0)
 SEEDS = 60
+FACTORS = (1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0)
 START = 10
 
 # arrival rate, service rate, workers, timeout, retries, backoff, surge factor
@@ -85,6 +86,11 @@ def timed(function, repeats: int = 3) -> float:
     return best
 
 
+def uncached(function):
+    separatrix.cache_clear()
+    return function()
+
+
 def performance() -> dict:
     base = ServiceParams(56, 10, 8, 2.0, 3, 0.5)
     run = simulate(base, 300, 0)
@@ -95,8 +101,10 @@ def performance() -> dict:
                        "seconds": timed(lambda: risk_surface(params), 2)})
     return {
         "equilibria_ms": 1e3 * timed(lambda: equilibria(base)),
-        "separatrix_ms": 1e3 * timed(lambda: separatrix(base)),
-        "tolerance_ms": 1e3 * timed(lambda: surge_tolerance(base, 2.0)),
+        "separatrix_ms": 1e3 * timed(lambda: uncached(lambda: separatrix(base))),
+        "tolerance_ms": 1e3 * timed(lambda: uncached(lambda: surge_tolerance(base, 2.0))),
+        "eight_tolerances_ms": 1e3 * timed(lambda: uncached(lambda: [
+            surge_tolerance(base, factor) for factor in FACTORS])),
         "simulated_attempts_per_second": float(run.offered.sum()
                                                / timed(lambda: simulate(base, 300, 0))),
         "markov": solver,
