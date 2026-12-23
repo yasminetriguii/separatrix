@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Separatrix</title>
+<style>
+:root{--bg:#e7e4df;--panel:#fff;--ink:#161513;--soft:#67625b;--line:#d3cec6;--ok:#257de0;--bad:#c8371e;--basin:#f6ddd7}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk","Segoe UI",system-ui,sans-serif}
+header,main{max-width:1240px;margin:auto;padding:0 20px}
+header{display:flex;align-items:baseline;gap:18px;padding-block:18px;flex-wrap:wrap}
+header strong{font-size:22px}
+header p{margin:0;color:var(--soft)}
+h2{font-size:20px;line-height:1.2;margin:0 0 4px}
+.note{color:var(--soft);font-size:14px;margin:0 0 10px}
+.top{display:grid;grid-template-columns:270px minmax(0,1fr);background:var(--panel)}
+form{padding:22px;border-right:1px solid var(--line)}
+label{display:block;font-size:14px;margin-bottom:13px}
+label span{float:right;font-variant-numeric:tabular-nums;font-weight:600}
+input{width:100%;accent-color:var(--ink);height:22px;margin:2px 0 0}
+button{font:inherit;background:none;border:1px solid var(--ink);padding:9px 14px;cursor:pointer;min-height:44px}
+button:hover{background:var(--ink);color:#fff}
+:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
+.stage{padding:22px}
+.verdict{font-size:clamp(24px,3.2vw,38px);line-height:1.08;font-weight:700;margin:0 0 14px;max-width:24ch;min-height:2.16em}
+svg{display:block;width:100%;overflow:visible}
+svg text{font-size:13px;fill:var(--soft)}
+svg .strong{fill:var(--ink);font-weight:600}
+.facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--ink);color:#fff;margin:0}
+.facts div{padding:16px 22px}
+.facts dt{font-size:14px;color:#c9c4bb}
+.facts dd{margin:0;font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:36px;padding:34px 0}
+table{border-collapse:collapse;width:100%;background:var(--panel);font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:9px 12px;text-align:right;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--soft);font-weight:500}
+tbody tr{cursor:pointer}tbody tr:hover,tr.on{background:#f3f0eb}
+.scroll{overflow-x:auto}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:#fff;font-size:13px;padding:6px 9px;display:none;z-index:2}
+@media(max-width:860px){.top,.pair{grid-template-columns:minmax(0,1fr)}.facts{grid-template-columns:1fr 1fr}form{border:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header><strong>Separatrix</strong><p>How large a surge can a service absorb before retries keep it down?</p></header>
+<main>
+<section class="top">
+<form id="form" aria-label="Service parameters"></form>
+<div class="stage">
+<p class="verdict" id="verdict" aria-live="polite">Loading analysis</p>
+<svg id="phase" height="400" role="img" aria-label="Phase portrait of backlog against retrying clients"></svg>
+</div>
+</section>
+<dl class="facts" id="facts"></dl>
+<section class="pair">
+<div><h2>Longest survivable surge</h2>
+<p class="note">Seconds of extra traffic from which the service still recovers unaided. Dots are runs measured on Azure.</p>
+<svg id="tolerance" height="300" role="img" aria-label="Surge tolerance curve with measured outcomes"></svg></div>
+<div><h2 id="runTitle">Measured run</h2>
+<p class="note" id="runNote">Select a row below to replay it.</p>
+<svg id="run" height="300" role="img" aria-label="Offered load and goodput over time"></svg></div>
+</section>
+<section><h2>Experiments on the deployed service</h2>
+<p class="note">Each prediction uses rates estimated from that run's own telemetry.</p>
+<div class="scroll"><table><thead><tr><th>Run</th><th>Surge</th><th>Tolerance</th><th>Safeguard</th><th>Goodput after</th><th>Predicted</th><th>Observed</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<p class="note" style="padding:24px 0">Goodput counts responses that arrive before the client's timeout. API: POST /api/analyze, POST /api/risk, GET /api/experiments.</p>
+</main>
+<div id="tip" role="status"></div>
+<script>
+{
+const $ = id => document.getElementById(id);
+const FIELDS = [
+  ['arrival_rate', 'Arrival rate, req/s', 5, 160, 1, 56], ['service_rate', 'Service rate per worker, req/s', 1, 40, 0.5, 10],
+  ['workers', 'Workers', 1, 32, 1, 8], ['timeout', 'Client timeout, s', 0.2, 10, 0.1, 2],
+  ['max_retries', 'Retries per request', 0, 6, 1, 3], ['backoff', 'Mean backoff, s', 0, 5, 0.1, 0.5]];
+const NS = 'http://www.w3.org/2000/svg';
+let current = null, runs = [], trace = null, timer = 0, sequence = 0;
+
+function el(parent, tag, attributes, text) {
+  const node = document.createElementNS(NS, tag);
+  for (const key in attributes) node.setAttribute(key, attributes[key]);
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function hover(node, text) {
+  node.addEventListener('pointermove', e => {
+    $('tip').textContent = text; $('tip').style.display = 'block';
+    $('tip').style.left = Math.min(e.clientX + 14, innerWidth - 230) + 'px'; $('tip').style.top = e.clientY + 14 + 'px';
+  });
+  node.addEventListener('pointerleave', () => $('tip').style.display = 'none');
+}
+function plot(svg, xMax, yMax, xLabel, yLabel) {
+  svg.replaceChildren();
+  const w = svg.clientWidth, h = svg.height.baseVal.value, left = 46, bottom = 40, top = 22;
+  const x = v => left + v / xMax * (w - left - 12), y = v => h - bottom - v / yMax * (h - bottom - top);
+  const step = m => { const p = 10 ** Math.floor(Math.log10(m / 4)); return [1, 2, 5, 10].map(k => k * p).find(s => m / s <= 6); };
+  for (let v = 0, s = step(yMax); v <= yMax; v += s) {
+    el(svg, 'line', {x1: left, x2: w - 12, y1: y(v), y2: y(v), stroke: '#d3cec6'});
+    el(svg, 'text', {x: left - 8, y: y(v) + 4, 'text-anchor': 'end'}, +v.toFixed(2));
+  }
+  for (let v = 0, s = step(xMax); v <= xMax; v += s) el(svg, 'text', {x: x(v), y: h - bottom + 18, 'text-anchor': 'middle'}, +v.toFixed(2));
+  el(svg, 'text', {x: w - 12, y: h - 4, 'text-anchor': 'end'}, xLabel);
+  el(svg, 'text', {x: 0, y: 12}, yLabel);
+  return {x, y, w, h, left, bottom, top};
+}
+const path = (points, p) => points.map((q, i) => (i ? 'L' : 'M') + p.x(q[0]).toFixed(1) + ',' + p.y(q[1]).toFixed(1)).join('');
+const seconds = s => s >= 119.9 ? 'over 120 s' : s.toFixed(1) + ' s';
+
+function drawPhase() {
+  const a = current, saddle = a.saddle || [a.parameters.workers * 6, 20];
+  const xMax = saddle[0] * 1.9, yMax = Math.max(saddle[1] * 3, 12);
+  const p = plot($('phase'), xMax, yMax, 'Requests in system', 'Clients waiting to retry');
+  const svg = $('phase'), id = el(svg, 'clipPath', {id: 'clip'});
+  el(id, 'rect', {x: p.left, y: p.top, width: p.w - p.left - 12, height: p.h - p.top - p.bottom});
+  const g = el(svg, 'g', {'clip-path': 'url(#clip)'});
+  if (a.separatrix) {
+    const c = a.separatrix, last = c[c.length - 1];
+    el(g, 'path', {d: path([[c[0][0], yMax * 9], ...c, [last[0], 0], [xMax * 2, 0], [xMax * 2, yMax * 9]], p) + 'Z', fill: '#f6ddd7'});
+    el(g, 'path', {d: path(c, p), fill: 'none', stroke: '#c8371e', 'stroke-width': 2.5});
+    el(g, 'circle', {cx: p.x(saddle[0]), cy: p.y(saddle[1]), r: 6, fill: '#fff', stroke: '#c8371e', 'stroke-width': 2.5});
+    el(svg, 'text', {x: p.x(saddle[0]) - 14, y: p.y(saddle[1]) + 18, 'text-anchor': 'end', class: 'strong'}, 'Tipping point at ' + Math.round(saddle[0]) + ' requests');
+    el(svg, 'text', {x: p.w - 24, y: p.top + 20, 'text-anchor': 'end', class: 'strong'}, 'Never recovers');
+    el(svg, 'text', {x: p.left + 14, y: p.h - p.bottom - 34, class: 'strong'}, 'Recovers on its own');
+  }
+  if (a.healthy) {
+    el(g, 'circle', {cx: p.x(a.healthy[0]), cy: p.y(a.healthy[1]) - 4, r: 6, fill: '#257de0'});
+    el(svg, 'text', {x: p.x(a.healthy[0]) + 12, y: p.y(a.healthy[1]) - 8}, 'Normal operation');
+  }
+  if (trace) {
+    const points = trace.backlog.map((b, i) => [b, trace.orbit[i]]);
+    el(g, 'path', {d: path(points, p), fill: 'none', stroke: '#161513', 'stroke-width': 2});
+    const k = points.findIndex(q => q[1] > yMax * 0.55);
+    if (k > 0) {
+      const [q0, o0] = points[k - 1], [q1, o1] = points[k], f = (yMax * 0.55 - o0) / (o1 - o0), q = q0 + f * (q1 - q0);
+      if (q < xMax * 0.85) el(svg, 'text', {x: p.x(q) + 12, y: p.y(yMax * 0.55) + 4, class: 'strong'}, 'Measured run');
+    }
+  }
+}
+function drawTolerance() {
+  const points = current.tolerance.map(t => [t.factor, t.seconds]);
+  const p = plot($('tolerance'), 5.4, 14, 'Surge size, multiple of normal traffic', 'Surge length, s'), svg = $('tolerance');
+  const inside = points.filter(q => q[1] <= 14);
+  if (inside.length) {
+    el(svg, 'path', {d: path(inside, p), fill: 'none', stroke: '#c8371e', 'stroke-width': 2.5});
+    const end = inside[inside.length - 1];
+    el(svg, 'text', {x: p.x(end[0]), y: p.y(end[1]) - 12, 'text-anchor': 'end', class: 'strong'}, 'Predicted limit');
+    points.forEach(q => q[1] <= 14 && hover(el(svg, 'circle', {cx: p.x(q[0]), cy: p.y(q[1]), r: 12, fill: 'transparent'}), q[0] + '× surge: ' + seconds(q[1])));
+  } else el(svg, 'text', {x: p.w / 2, y: 120, 'text-anchor': 'middle', class: 'strong'}, 'No surge length on this scale causes collapse');
+  runs.filter(r => !r.protected).forEach((r, i) => {
+    const jitter = (i % 3 - 1) * 9;
+    const dot = r.observed_collapse
+      ? el(svg, 'path', {d: `M${p.x(r.surge_factor) + jitter - 5},${p.y(r.surge_duration) - 5}l10,10m0,-10l-10,10`, stroke: '#c8371e', 'stroke-width': 2.5, fill: 'none'})
+      : el(svg, 'circle', {cx: p.x(r.surge_factor) + jitter, cy: p.y(r.surge_duration), r: 5, fill: '#257de0'});
+    hover(dot, r.surge_duration + ' s surge: ' + (r.observed_collapse ? 'collapsed' : 'recovered'));
+  });
+  if (runs.length) {
+    el(svg, 'circle', {cx: p.w - 130, cy: 40, r: 5, fill: '#257de0'}); el(svg, 'text', {x: p.w - 118, y: 44}, 'Recovered');
+    el(svg, 'path', {d: `M${p.w - 135},55l10,10m0,-10l-10,10`, stroke: '#c8371e', 'stroke-width': 2.5}); el(svg, 'text', {x: p.w - 118, y: 65}, 'Collapsed');
+  }
+}
+function drawRun() {
+  if (!trace) return;
+  const n = trace.goodput.length, c = trace.config;
+  const p = plot($('run'), n, Math.max(...trace.offered) * 1.12, 'Seconds', 'Requests per second'), svg = $('run');
+  svg.prepend(el(svg, 'rect', {x: p.x(c.surge_start), width: p.x(c.surge_start + c.surge_duration) - p.x(c.surge_start), y: p.top, height: p.h - p.top - p.bottom, fill: '#e0dad0'}));
+  el(svg, 'text', {x: p.x(c.surge_start) - 6, y: p.top + 12, 'text-anchor': 'end'}, 'Surge');
+  for (const [key, colour, name] of [['offered', '#161513', 'Offered'], ['goodput', '#257de0', 'Goodput']]) {
+    el(svg, 'path', {d: path(trace[key].map((v, i) => [i, v]), p), fill: 'none', stroke: colour, 'stroke-width': 2});
+  }
+  el(svg, 'path', {d: `M${p.w - 180},8h16`, stroke: '#161513', 'stroke-width': 3}); el(svg, 'text', {x: p.w - 160, y: 12}, 'Offered');
+  el(svg, 'path', {d: `M${p.w - 92},8h16`, stroke: '#257de0', 'stroke-width': 3}); el(svg, 'text', {x: p.w - 72, y: 12}, 'Goodput');
+  const zone = el(svg, 'rect', {x: p.left, y: p.top, width: p.w - p.left - 12, height: p.h - p.top - p.bottom, fill: 'transparent'});
+  zone.addEventListener('pointermove', e => {
+    const box = zone.getBoundingClientRect(), i = Math.min(n - 1, Math.max(0, Math.floor((e.clientX - box.left) / box.width * n)));
+    $('tip').textContent = `${i} s: ${trace.offered[i]} offered, ${trace.goodput[i]} good, backlog ${trace.backlog[i]}`;
+    $('tip').style.display = 'block'; $('tip').style.left = Math.min(e.clientX + 14, innerWidth - 300) + 'px'; $('tip').style.top = e.clientY + 14 + 'px';
+  });
+  zone.addEventListener('pointerleave', () => $('tip').style.display = 'none');
+}
+function describe() {
+  const a = current, double = a.tolerance.find(t => t.factor === 2).seconds;
+  $('verdict').textContent = a.regime === 'vulnerable'
+    ? (double >= 119.9 ? 'Doubled traffic is survivable, but a deeper backlog would not clear.' : `Doubling traffic for ${double.toFixed(1)} seconds takes this service down for good.`)
+    : a.regime === 'stable' ? 'This service recovers from any surge once traffic returns to normal.' : 'This service is over capacity even without a surge.';
+  const s = a.safeguards, facts = [
+    ['Utilization', Math.round(a.utilization * 100) + '%'],
+    ['Retry budget that prevents collapse', a.regime === 'overloaded' ? 'none' : 'under ' + Math.round(s.max_retry_budget * 100) + '%'],
+    ['Traffic safe without safeguards', s.max_safe_arrival_rate.toFixed(0) + ' req/s'],
+    ['Load to shed after a collapse', a.regime === 'stable' ? 'none' : Math.round(s.shed_fraction_to_recover * 100) + '%']];
+  $('facts').replaceChildren(...facts.map(([k, v]) => {
+    const d = document.createElement('div'), t = document.createElement('dt'), n = document.createElement('dd');
+    t.textContent = k; n.textContent = v; d.append(t, n); return d;
+  }));
+}
+function draw() { if (current) { drawPhase(); drawTolerance(); drawRun(); } }
+async function analyze() {
+  const body = Object.fromEntries(FIELDS.map(f => [f[0], +$(f[0]).value])), mine = ++sequence;
+  const response = await fetch('/api/analyze', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const result = await response.json();
+  if (mine !== sequence) return;
+  if (!response.ok) { $('verdict').textContent = result.error; return; }
+  current = result; describe(); draw();
+}
+function edited() {
+  FIELDS.forEach(f => $(f[0] + '-v').textContent = $(f[0]).value);
+  clearTimeout(timer); timer = setTimeout(() => analyze().catch(() => $('verdict').textContent = 'The analysis service did not respond.'), 150);
+}
+async function select(run, row) {
+  trace = await (await fetch('/api/experiments/' + run.id)).json();
+  document.querySelectorAll('tr.on').forEach(r => r.classList.remove('on')); row.classList.add('on');
+  $('runTitle').textContent = `${run.surge_duration} s surge: ${run.observed_collapse ? 'collapsed' : 'recovered'}`;
+  $('runNote').textContent = `Run ${run.id}. Peak backlog ${run.peak_backlog} requests.`;
+  draw();
+}
+const guard = s => s.retry_budget !== null ? `Retry budget ${s.retry_budget * 100}%` : s.queue_limit !== null ? `Queue limit ${s.queue_limit}` : s.max_wait !== null ? `Max wait ${s.max_wait} s` : 'None';
+async function load() {
+  runs = await (await fetch('/api/experiments')).json();
+  const rows = runs.map(r => {
+    const row = document.createElement('tr');
+    [r.id.slice(-2), r.surge_duration + ' s', seconds(r.predicted_tolerance), guard(r.safeguards), Math.round(r.tail_goodput_ratio * 100) + '%',
+      r.predicted_collapse ? 'Collapse' : 'Recovery', r.observed_collapse ? 'Collapse' : 'Recovery'].forEach(v => { const c = document.createElement('td'); c.textContent = v; row.append(c); });
+    row.tabIndex = 0;
+    row.onclick = () => select(r, row); row.onkeydown = e => e.key === 'Enter' && select(r, row);
+    return row;
+  });
+  $('rows').replaceChildren(...rows);
+  const first = runs.findIndex(r => r.observed_collapse);
+  if (runs.length) await select(runs[Math.max(first, 0)], rows[Math.max(first, 0)]);
+}
+for (const [name, title, min, max, step, value] of FIELDS) {
+  const label = document.createElement('label'), out = document.createElement('span'), input = document.createElement('input');
+  out.id = name + '-v'; label.append(title, out, input);
+  Object.assign(input, {type: 'range', id: name, min, max, step}); input.value = value; input.oninput = edited;
+  $('form').append(label);
+}
+const reset = document.createElement('button');
+reset.type = 'button'; reset.textContent = 'Use the deployed service'; $('form').append(reset);
+reset.onclick = () => { FIELDS.forEach(f => $(f[0]).value = f[5]); edited(); };
+const observer = new ResizeObserver(draw); observer.observe($('phase'));
+edited();
+load().catch(() => $('runNote').textContent = 'No measured runs are available.');
+}
+</script>
+</body>
+</html>
