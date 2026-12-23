@@ -1,8 +1,8 @@
 """Finite Markov chain on (q, o): collapse probability and expected time to collapse.
 
 The generator couples each state to at most five neighbours, so both systems are
-solved with a sparse LU factorisation. Measured solve time grows as states^1.4
-(see results/benchmarks.json); a dense factorisation would grow as states^3.
+solved with a sparse LU factorisation. Measured solve time grows as about
+states^1.5 (see results/benchmarks.json); a dense factorisation would grow as states^3.
 """
 
 from __future__ import annotations
