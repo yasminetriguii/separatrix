@@ -45,9 +45,9 @@ per month.
 
 | Part | Growth | Consequence |
 |---|---|---|
-| Fluid model | Constant in traffic, workers and queue length | One analysis takes under 2 s for all eight surge sizes, at any service size |
-| Markov chain | Measured states^1.39 | 88,000 states in 1.7 s. Beyond 120,000, use the fluid model |
-| Simulator | Linear in attempts | About 296,000 attempts per second per core |
+| Fluid model | Constant in traffic, workers and queue length | All eight surge sizes take about 0.1 s of compute, at any service size. Warm API responses take about 0.35 s |
+| Markov chain | Measured states^1.48 | 88,000 states in 1.7 s. Beyond 120,000, use the fluid model |
+| Simulator | Linear in attempts | About 311,000 attempts per second per core |
 | API | Stateless, up to 40 instances | Repeated queries are cached per instance |
 | Assessment | One queue message per run | Parallel, limited by instance count |
 | Load generator | One process | Several hundred requests per second. Larger targets need parallel replicas with split seeds |
