@@ -5,11 +5,11 @@ pip install -r analyzer/requirements.txt pytest matplotlib
 python -m pytest
 ```
 
-32 tests, about 35 seconds.
+36 tests, about 35 seconds.
 
 | File | What it establishes |
 |---|---|
-| [`tests/test_core.py`](../tests/test_core.py) | Formulas agree with sampling. The saddle is an equilibrium and uses exactly the spare capacity. The regime changes at capacity / attempts. States 3% either side of the separatrix have opposite fates. The Markov chain agrees with simulated collapse times. Safeguards work, except discarding at the timeout, which must fail. |
+| [`tests/test_core.py`](../tests/test_core.py) | Formulas agree with sampling. The saddle is an equilibrium and uses exactly the spare capacity. The regime changes at capacity / attempts. States 3% either side of the separatrix have opposite fates, as do surges 2% either side of the predicted limit. The Markov chain agrees with simulated collapse times. Safeguards work, except discarding at the timeout, which must fail. |
 | [`tests/test_api.py`](../tests/test_api.py) | API returns complete results and rejects out-of-range, missing and wrongly typed input. |
 | [`tests/test_workload.py`](../tests/test_workload.py) | Load generator and target behave correctly over real sockets, including abandoned requests staying queued. |
 
