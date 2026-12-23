@@ -1,8 +1,8 @@
 """Finite Markov chain on (q, o): collapse probability and expected time to collapse.
 
-States are ordered so that the generator is banded with half-bandwidth
-max_orbit + 2. A banded LU factorisation then costs O(Q * O^3) time and O(Q * O^2)
-memory for a Q x O grid, and one factorisation serves both quantities.
+The generator couples each state to at most five neighbours, so both systems are
+solved with a sparse LU factorisation. Measured solve time grows as states^1.4
+(see results/benchmarks.json); a dense factorisation would grow as states^3.
 """
 
 from __future__ import annotations
