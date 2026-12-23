@@ -1,0 +1,5 @@
+azure-functions
+azure-identity>=1.17,<2
+azure-storage-blob>=12.20,<13
+numpy>=2.0,<3
+scipy>=1.14,<2
