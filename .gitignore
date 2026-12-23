@@ -1,4 +1,5 @@
 __pycache__/
+docs/figures/*.pdf
 .pytest_cache/
 .venv/
 local.settings.json
