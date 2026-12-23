@@ -13,7 +13,9 @@ Beyond the saddle's stable manifold the backlog grows without bound.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -32,7 +34,9 @@ class Equilibria:
 
 
 def _p(params: ServiceParams, q: float) -> float:
-    return float(timeout_probability(params, np.array([max(q, 0.0)]))[0])
+    if q <= params.workers - 1:
+        return math.exp(-params.service_rate * params.timeout)
+    return float(timeout_probability(params, np.array([q]))[0])
 
 
 def rhs(params: ServiceParams, q: float, o: float) -> tuple[float, float]:
@@ -68,6 +72,7 @@ def _orbit_at(params: ServiceParams, q: float) -> float:
     return gamma * p * params.arrival_rate / (1.0 - gamma * p) / params.orbit_rate
 
 
+@lru_cache(maxsize=64)
 def separatrix(params: ServiceParams, span: float = 60.0) -> np.ndarray:
     """Stable manifold of the saddle as an (n, 2) array sorted by backlog."""
     eq = equilibria(params)
@@ -145,22 +150,27 @@ def surge_state(params: ServiceParams, factor: float, duration: float) -> tuple[
 def surge_tolerance(params: ServiceParams, factor: float, limit: float = 600.0) -> float:
     """Longest surge (seconds) from which the service still recovers unaided.
 
-    Returns `limit` when no surge up to that length causes collapse. Bisection is
-    valid because both state variables increase monotonically during a surge.
+    The surged trajectory is integrated once and stopped where it crosses the
+    separatrix of the service at its normal load. Both state variables increase during
+    a surge and the separatrix is decreasing, so there is at most one crossing.
+    Returns `limit` when there is none.
     """
-    regime = equilibria(params).regime
-    if regime != VULNERABLE:
-        return limit if regime == STABLE else 0.0
-    if not collapses(params, *surge_state(params, factor, limit)):
-        return limit
-    low, high = 0.0, limit
-    while high - low > max(1e-3, 1e-3 * high):
-        middle = 0.5 * (low + high)
-        if collapses(params, *surge_state(params, factor, middle)):
-            high = middle
-        else:
-            low = middle
-    return 0.5 * (low + high)
+    eq = equilibria(params)
+    if eq.saddle is None:
+        return limit if eq.regime == STABLE else 0.0
+    surged = params.with_arrival_rate(params.arrival_rate * factor)
+    if equilibria(surged).healthy is not None:
+        return limit  # The surge fits within capacity, so no backlog builds up.
+    curve = separatrix(params)
+
+    def crossing(_t, y):
+        return y[1] - np.interp(y[0], curve[:, 0], curve[:, 1], right=0.0)
+
+    crossing.terminal = True
+    crossing.direction = 1
+    sol = solve_ivp(lambda _t, y: rhs(surged, y[0], y[1]), (0.0, limit), list(eq.healthy),
+                    events=crossing, rtol=1e-7, atol=1e-7)
+    return float(sol.t_events[0][0]) if sol.t_events[0].size else limit
 
 
 def safeguards(params: ServiceParams) -> dict:
