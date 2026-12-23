@@ -37,7 +37,7 @@ The first comparison predicted a limit of 5.02 s for a doubled load. Simulated c
 verify. The second version gives each attempt its own deadline event.
 
 **Corrected:** the Markov module first described its solver as banded. It is a general sparse LU. The
-documented complexity was replaced with the measured exponent, 1.39.
+documented complexity was replaced with the measured exponent, about 1.5.
 
 ## 4. A safeguard that does not work
 
@@ -68,7 +68,7 @@ Evidence: [deployment error](docs/screenshots/02-deployment-error-express-enviro
 
 ## 7. Experiments
 
-- Benchmarks: twelve configurations, 6,480 simulated runs, plus 200 for safeguards.
+- Benchmarks: twelve configurations, 6,480 simulated runs, plus 200 for safeguards. Repeated on the final code.
 - Azure campaign: 23 runs in one job started at 16:08 UTC. Results are in
   [`results/azure_campaign.json`](results/azure_campaign.json).
 
@@ -77,7 +77,18 @@ limits were 4.7 to 5.6 s. The setting expected to fail, a maximum wait equal to 
 at 3%. The campaign also showed something that had not been anticipated. A retry budget prevents permanent collapse but
 leaves about 25 s with no goodput while the old queue drains, whereas a queue limit has no such gap.
 
-## 8. Not done
+## 8. Performance
+
+Twenty uncached requests to the deployed API took 1.8 to 8.4 s. Profiling showed that bisection
+integrated the system dozens of times for every surge size. The surged trajectory crosses the separatrix at most once, so
+a single integration that stops at the crossing gives the same answer. Limits agree with the earlier method to within
+0.05%, and a full analysis went from about 1.7 s to 0.1 s of compute. Warm responses fell to about 0.35 s. One of twenty took 4.7 s while an instance started. Four tests
+were added that check each limit from both sides.
+
+The content check before release also found that `infra/deploy.sh` had been committed with the template's contents. It was
+restored, and every file was compared with its tested source by hash.
+
+## 9. Not done
 
 - No machine learning is used. The parameters are few and measurable, and maximum-likelihood estimates suffice.
 - The production architecture in [ARCHITECTURE.md](docs/ARCHITECTURE.md) is a proposal.
