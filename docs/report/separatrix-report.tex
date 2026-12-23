@@ -132,9 +132,11 @@ capacity that is normally spare.
 The stable manifold of the saddle divides initial states that recover from those that do not
 (Figure~\ref{fig:phase}). It is traced by integrating \eqref{eq:fluid} backwards from the saddle
 along the stable eigenvector. A surge of factor $m$ replaces $\lambda$ with $m\lambda$ for a time $D$.
-Both variables increase during a surge, so the set of survivable $D$ is an interval $[0,D^*(m)]$, and
-$D^*$ is found by bisection.
+Both variables increase during a surge, so the set of survivable $D$ is an interval $[0,D^*(m)]$. The
+separatrix is decreasing, so the surged trajectory crosses it at most once, and $D^*$ is the time of that crossing.
+One integration with event detection finds it.
 
+The tests check $D^*$ independently by integrating the service forward after surges of $0.98D^*$ and $1.02D^*$.
 To certify recovery without integrating to equilibrium, note that if $q\le c$ and $o\le o^*/2$ then
 $a\le(\lambda+c\mu)/2<c\mu$. Reaching this box therefore ends the integration.
 
@@ -270,12 +272,17 @@ fell. Preventing permanent collapse and preventing an outage are separate goals,
 \end{figure}
 
 \subsection{Computational performance}
-Measured on two x86-64 cores: equilibria take 0.3 ms, the separatrix 38 ms and one surge limit 211 ms. The simulator
-processes about 296{,}000 attempts per second. Markov solve time grows as states$^{1.39}$, from 27 ms at 4{,}690
+Measured on two x86-64 cores: equilibria take 0.3 ms, the separatrix 48 ms, one surge limit 54 ms
+including its separatrix, and eight limits 108 ms. The simulator
+processes about 311{,}000 attempts per second. Markov solve time grows as states$^{1.48}$, from 23 ms at 4{,}690
 states to 1.7 s at 87{,}685 (\href{\repo/blob/main/results/benchmarks.json}{raw data}).
 
+The first implementation found $D^*$ by bisection and integrated the system dozens of times per surge size. On Azure,
+twenty uncached analyses took 1.8 to 8.4 s. Stopping one integration at the separatrix gives the same limits to within 0.05\% and
+reduced typical warm responses to about 0.35 s.
+
 \section{Testing}
-The \href{\repo/tree/main/tests}{test suite} has 32 tests. They compare \eqref{eq:p} with direct sampling, check
+The \href{\repo/tree/main/tests}{test suite} has 36 tests. They compare \eqref{eq:p} with direct sampling, check
 Proposition 1 numerically on both sides of the regime boundary, verify that states 3\% either side of the
 separatrix have opposite fates, compare the Markov chain with simulated collapse times, exercise the API's input
 validation, and run the load generator against the target over real sockets. One test preserves the negative
